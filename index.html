@@ -1,0 +1,1235 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Crescent Solitaire — Production</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3/dist/phaser.js"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: linear-gradient(
+          to bottom,
+          #0e1a2b 0%,
+          #0e1a2b 50%,
+          #182a3f 50%,
+          #182a3f 100%
+        );
+        font-family: Inter, Arial, sans-serif;
+      }
+      #game {
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(
+          to bottom,
+          #0e1a2b 0%,
+          #0e1a2b 50%,
+          #182a3f 50%,
+          #182a3f 100%
+        );
+      }
+      canvas {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+    <script>
+      (() => {
+        const Layout = {
+          width: 1180,
+          height: 720,
+          colors: {
+            top: 0x0e1a2b,
+            bottom: 0x182a3f,
+            text: "#e7f1ff",
+            redStroke: 0xd14c4c,
+            blueStroke: 0x4c64d1,
+            redText: "#c43838",
+            blueText: "#222222",
+            pileFill: 0x0f2236,
+            pileBorder: 0x3a5a78,
+            ok: 0x4ee292,
+          },
+          card: { w: 94, h: 132, r: 12 },
+          pile: { w: 112, h: 150 },
+          slot: { w: 90, h: 131 },
+          maxShuffles: 3,
+          maxHints: 5,
+        };
+
+        const SUITS = ["♥", "♦", "♣", "♠"];
+        const SUIT_NAME = {
+          "♥": "Hearts",
+          "♦": "Diamonds",
+          "♣": "Clubs",
+          "♠": "Spades",
+        };
+
+        const RANKS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+        const LABEL = { 1: "A", 11: "J", 12: "Q", 13: "K" };
+        const labelRank = (r) => LABEL[r] || String(r);
+
+        const DECKS = 2;
+
+        const capDpr = (dpr) => Math.max(1, Math.min(dpr || 1, 3));
+        const DPR = capDpr(window.devicePixelRatio);
+        const TEX_DPR = DPR;
+        const FONT_DPR = DPR;
+
+        const PIP_LAYOUT = {
+          2: ["CT", "CB"],
+          3: ["CT", "CM", "CB"],
+          4: ["LT", "RT", "LB", "RB"],
+          5: ["LT", "RT", "CM", "LB", "RB"],
+          6: ["LT", "RT", "LM", "RM", "LB", "RB"],
+          7: ["LT", "CT", "RT", "CM", "LB", "CB", "RB"],
+          8: ["LT", "RT", "LMT", "RMT", "LMB", "RMB", "LB", "RB"],
+          9: ["LT", "CT", "RT", "LM", "CM", "RM", "LB", "CB", "RB"],
+          10: [
+            "LT",
+            "RT",
+            "LMT",
+            "RMT",
+            "CUP",
+            "CDN",
+            "LMB",
+            "RMB",
+            "LB",
+            "RB",
+          ],
+        };
+
+        function pipGrid(w, h) {
+          const halfW = w / 2 - 10;
+          const L = -halfW / 2;
+          const R = halfW / 2;
+
+          return {
+            L,
+            R,
+            topY: -h / 2 + 30,
+            midTopY: -h / 2 + 45,
+            midY: 0,
+            midBotY: h / 2 - 45,
+            botY: h / 2 - 30,
+          };
+        }
+
+        function pipPositions(rank, w, h) {
+          const g = pipGrid(w, h);
+          const layout = PIP_LAYOUT[rank];
+          if (!layout) return [];
+
+          const map = {
+            LT: { x: g.L, y: g.topY },
+            CT: { x: 0, y: g.topY },
+            RT: { x: g.R, y: g.topY },
+            LMT: { x: g.L, y: g.midTopY },
+            RMT: { x: g.R, y: g.midTopY },
+            LM: { x: g.L, y: g.midY },
+            CM: { x: 0, y: g.midY },
+            RM: { x: g.R, y: g.midY },
+            LMB: { x: g.L, y: g.midBotY, invert: true },
+            RMB: { x: g.R, y: g.midBotY, invert: true },
+            LB: { x: g.L, y: g.botY, invert: true },
+            CB: { x: 0, y: g.botY, invert: true },
+            RB: { x: g.R, y: g.botY, invert: true },
+            CUP: { x: 0, y: -14 },
+            CDN: { x: 0, y: 14, invert: true },
+          };
+
+          return layout.map((k) => map[k]);
+        }
+
+        function buildCardGfx(scene, w, h, r, stroke) {
+          const face = scene.add.graphics();
+          face.fillStyle(0xffffff, 1);
+          face.fillRoundedRect(-w / 2, -h / 2, w, h, r);
+          face.lineStyle(2, stroke, 1);
+          face.strokeRoundedRect(-w / 2, -h / 2, w, h, r);
+          return { face };
+        }
+
+        function makePips(scene, rank, suit, color, w, h) {
+          const out = [];
+
+          if (rank >= 2 && rank <= 10) {
+            for (const p of pipPositions(rank, w, h)) {
+              const t = scene.add.text(p.x, p.y, suit, {
+                fontSize: "24px",
+                color,
+              });
+              t.setResolution(TEX_DPR);
+              t.setOrigin(0.5);
+              if (p.invert) t.setAngle(180);
+              out.push(t);
+            }
+            return out;
+          }
+
+          const size = rank === 1 ? "33px bold" : "37px bold";
+          const center = scene.add
+            .text(
+              0,
+              0,
+              (rank === 1 ? suit : labelRank(rank)) + (rank !== 1 ? suit : ""),
+              {
+                fontSize: size,
+                color,
+              },
+            )
+            .setOrigin(0.5);
+
+          center.setResolution(TEX_DPR);
+          out.push(center);
+          return out;
+        }
+
+        function cardKey(rank, suit) {
+          return `card_${rank}_${SUIT_NAME[suit]}_${Layout.card.w}x${Layout.card.h}_${TEX_DPR}`;
+        }
+
+        function getCardTexture(scene, rank, suit) {
+          const key = cardKey(rank, suit);
+          if (scene.textures.exists(key)) return key;
+
+          const { w, h, r } = Layout.card;
+
+          const red = suit === "♥" || suit === "♦";
+          const stroke = red
+            ? Layout.colors.redStroke
+            : Layout.colors.blueStroke;
+          const ink = red ? Layout.colors.redText : Layout.colors.blueText;
+
+          const layers = buildCardGfx(scene, w, h, r, stroke);
+
+          const tl = scene.add.text(
+            -w / 2 + 7,
+            -h / 2 + 7,
+            labelRank(rank) + suit,
+            {
+              fontSize: "18px bold",
+              color: ink,
+            },
+          );
+          tl.setResolution(TEX_DPR);
+
+          const br = scene.add
+            .text(w / 2 - 7, h / 2 - 7, labelRank(rank) + suit, {
+              fontSize: "18px bold",
+              color: ink,
+            })
+            .setOrigin(1, 1);
+          br.setResolution(TEX_DPR);
+
+          const pips = makePips(scene, rank, suit, ink, w, h);
+
+          const tmp = scene.add.container(0, 0, [layers.face, tl, br, ...pips]);
+          tmp.setScale(TEX_DPR);
+          tmp.setPosition((w * TEX_DPR) / 2, (h * TEX_DPR) / 2);
+
+          const rt = scene.make.renderTexture({
+            x: 0,
+            y: 0,
+            width: Math.ceil(w * TEX_DPR),
+            height: Math.ceil(h * TEX_DPR),
+            add: false,
+          });
+
+          rt.draw(tmp);
+          rt.saveTexture(key);
+          rt.destroy();
+          tmp.destroy(true);
+
+          return key;
+        }
+
+        class PlayingCard {
+          constructor(scene, x, y, rank, suit) {
+            this.scene = scene;
+            this.rank = rank;
+            this.suit = suit;
+            this.currentSlot = null;
+            this.foundationPile = null;
+
+            const { w, h } = Layout.card;
+            const tex = getCardTexture(scene, rank, suit);
+            const img = scene.add.image(x, y, tex);
+
+            img.setDisplaySize(w, h);
+            img.setDepth(300);
+            img.cardRef = this;
+
+            this.sprite = img;
+          }
+
+          setInteractive(on) {
+            if (on) {
+              this.sprite.setInteractive({ useHandCursor: true });
+              this.scene.input.setDraggable(this.sprite);
+            } else {
+              this.sprite.disableInteractive();
+            }
+          }
+
+          setPosition(x, y) {
+            this.sprite.x = x;
+            this.sprite.y = y;
+          }
+
+          setAngle(a) {
+            this.sprite.angle = a;
+          }
+        }
+
+        class FoundationPile {
+          constructor(scene, x, y, suit, dir, startRank) {
+            this.scene = scene;
+            this.x = x;
+            this.y = y;
+            this.suit = suit;
+            this.dir = dir;
+            this.topRank = startRank;
+            this.stack = [];
+
+            const frame = scene.add.graphics();
+            frame.lineStyle(2, Layout.colors.pileBorder, 0.9);
+            frame.fillStyle(Layout.colors.pileFill, 0.1);
+            frame.strokeRoundedRect(
+              x - Layout.pile.w / 2,
+              y - Layout.pile.h / 2,
+              Layout.pile.w,
+              Layout.pile.h,
+              10,
+            );
+            frame.fillRoundedRect(
+              x - Layout.pile.w / 2,
+              y - Layout.pile.h / 2,
+              Layout.pile.w,
+              Layout.pile.h,
+              10,
+            );
+            frame.setDepth(80);
+
+            const zone = scene.add
+              .rectangle(x, y, Layout.pile.w, Layout.pile.h, 0x000000, 0)
+              .setOrigin(0.5)
+              .setDepth(90);
+
+            zone.setInteractive();
+            this.zone = zone;
+          }
+
+          canAccept(card) {
+            if (card.suit !== this.suit) return false;
+            if (this.dir === "asc") return card.rank === this.topRank + 1;
+            return card.rank === this.topRank - 1;
+          }
+
+          place(card) {
+            this.stack.push(card);
+            this.topRank = card.rank;
+
+            const offsetY = 6 * (this.stack.length - 1);
+            card.setPosition(this.x, this.y - offsetY);
+            card.setAngle(0);
+            card.setInteractive(false);
+
+            card.sprite.setDepth(320);
+            card.foundationPile = this;
+
+            if (card.currentSlot) {
+              card.currentSlot.removeTop(card);
+              card.currentSlot = null;
+            }
+          }
+
+          removeTop(card) {
+            const idx = this.stack.indexOf(card);
+            if (idx !== -1) this.stack.splice(idx, 1);
+
+            if (!this.stack.length) {
+              this.topRank = this.dir === "asc" ? 1 : 13;
+            } else {
+              this.topRank = this.stack[this.stack.length - 1].rank;
+            }
+          }
+        }
+
+        class TableauSlot {
+          constructor(scene, x, y, angle) {
+            this.scene = scene;
+            this.x = x;
+            this.y = y;
+            this.angle = angle;
+            this.stack = [];
+
+            const zone = scene.add
+              .rectangle(x, y, Layout.slot.w, Layout.slot.h, 0x000000, 0)
+              .setOrigin(0.5)
+              .setDepth(90);
+
+            zone.setInteractive();
+            this.zone = zone;
+          }
+
+          topCard() {
+            return this.stack.length ? this.stack[this.stack.length - 1] : null;
+          }
+
+          push(card) {
+            this.stack.push(card);
+            card.currentSlot = this;
+            card.setPosition(this.x, this.y);
+            card.setAngle(this.angle);
+            this.refresh();
+          }
+
+          removeTop(card) {
+            const idx = this.stack.indexOf(card);
+            if (idx !== -1) this.stack.splice(idx, 1);
+            this.refresh();
+          }
+
+          canAccept(card) {
+            const top = this.topCard();
+            if (!top) return true;
+            if (top.suit !== card.suit) return false;
+
+            return (
+              card.rank === (top.rank % 13) + 1 ||
+              card.rank === (top.rank === 1 ? 13 : top.rank - 1)
+            );
+          }
+
+          refresh() {
+            const base =
+              typeof this.baseDepth === "number" ? this.baseDepth : 300;
+            this.stack.forEach((card, i) => {
+              card.setInteractive(i === this.stack.length - 1);
+              card.sprite.setDepth(base + i);
+            });
+          }
+        }
+
+        class GameScene extends Phaser.Scene {
+          constructor() {
+            super({ key: "Scene" });
+
+            this.deck = [];
+            this.slots = [];
+            this.piles = [];
+
+            this.undoStack = [];
+            this.shuffleLeft = Layout.maxShuffles;
+            this.hintLeft = Layout.maxHints;
+            this.ui = {};
+
+            this.dragOrigin = new Map();
+            this.dragObject = null;
+            this.dragDx = 0;
+            this.dragDy = 0;
+            this.dragLiftDepth = 1000;
+
+            this.bgTop = null;
+            this.bgBottom = null;
+
+            this._bounds = null;
+            this._winShown = false;
+          }
+
+          init() {
+            this.deck = [];
+            this.slots = [];
+            this.piles = [];
+            this.undoStack = [];
+            this.shuffleLeft = Layout.maxShuffles;
+            this.hintLeft = Layout.maxHints;
+            this.ui = {};
+            this.dragOrigin = new Map();
+            this.dragObject = null;
+            this.dragDx = 0;
+            this.dragDy = 0;
+            this.dragLiftDepth = 1000;
+            this.bgTop = null;
+            this.bgBottom = null;
+            this._bounds = null;
+            this._winShown = false;
+          }
+
+          create() {
+            this.init();
+            const centerX = Layout.width / 2;
+
+            this.setupInput();
+            this.drawBg();
+
+            this.add
+              .text(centerX, 220, "Crescent Solitaire", {
+                fontSize: "30px",
+                color: Layout.colors.text,
+              })
+              .setResolution(FONT_DPR)
+              .setOrigin(0.5)
+              .setDepth(500);
+
+            this.buildUi();
+            this.buildFoundations();
+            this.buildDeck();
+            this.buildTableau();
+            this.bindDrag();
+
+            this.cameras.main.setRoundPixels(true);
+
+            this.scale.off("resize", this.onResize, this);
+            this.scale.on("resize", this.onResize, this);
+            this.onResize({
+              width: this.scale.width,
+              height: this.scale.height,
+            });
+          }
+
+          setupInput() {
+            this.input.setTopOnly(true);
+            this.input.dragDistanceThreshold = 0;
+            this.input.dragTimeThreshold = 0;
+
+            if (this.input.mouse) {
+              this.input.mouse.disableContextMenu();
+              if (this.input.mousePointer)
+                this.input.mousePointer.smoothFactor = 0;
+            }
+            if (this.input.pointer1) this.input.pointer1.smoothFactor = 0;
+          }
+
+          bindDrag() {
+            this.input.off("dragstart", this.onDragStart, this);
+            this.input.off("drag", this.onDrag, this);
+            this.input.off("dragend", this.onDragEnd, this);
+            this.input.off("pointerup", this.onPointerUp, this);
+            this.input.off("pointerupoutside", this.onPointerUpOutside, this);
+            this.input.off("gameout", this.onGameOut, this);
+            this.game.events.off("blur", this.onBlur, this);
+
+            this.input.on("dragstart", this.onDragStart, this);
+            this.input.on("drag", this.onDrag, this);
+            this.input.on("dragend", this.onDragEnd, this);
+            this.input.on("pointerup", this.onPointerUp, this);
+            this.input.on("pointerupoutside", this.onPointerUpOutside, this);
+            this.input.on("gameout", this.onGameOut, this);
+            this.game.events.on("blur", this.onBlur, this);
+          }
+
+          onDragStart(pointer, obj) {
+            if (this.dragObject && this.dragObject !== obj)
+              this.finishDrag(this.dragObject, false);
+
+            this.tweens.killTweensOf(obj);
+            obj.alpha = 1;
+            const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+            this.dragOrigin.set(obj, {
+              x: obj.x,
+              y: obj.y,
+              angle: obj.angle,
+              depth: obj.depth,
+            });
+
+            this.dragObject = obj;
+            this.dragDx = obj.x - wp.x;
+            this.dragDy = obj.y - wp.y;
+
+            obj.setDepth(this.dragLiftDepth);
+
+            const card = obj.cardRef;
+            for (const p of this.piles)
+              if (p.canAccept(card)) this.flashPile(p.zone);
+          }
+
+          onDrag(pointer, obj) {
+            if (this.dragObject !== obj) return;
+            const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+            obj.x = wp.x + this.dragDx;
+            obj.y = wp.y + this.dragDy;
+          }
+
+          onDragEnd(pointer, obj) {
+            if (obj !== this.dragObject) return;
+            this.finishDrag(obj, true);
+          }
+
+          onPointerUp() {
+            if (!this.dragObject) return;
+            this.finishDrag(this.dragObject, true);
+          }
+
+          onPointerUpOutside() {
+            if (!this.dragObject) return;
+            this.finishDrag(this.dragObject, false);
+          }
+
+          onGameOut() {
+            if (!this.dragObject) return;
+            this.finishDrag(this.dragObject, false);
+          }
+
+          onBlur() {
+            if (!this.dragObject) return;
+            this.finishDrag(this.dragObject, false);
+          }
+
+          finishDrag(obj, shouldDrop) {
+            if (!obj || obj !== this.dragObject) return;
+
+            obj.setDepth(300);
+
+            if (shouldDrop) this.handleDrop(obj);
+            else this.snapBack(obj);
+
+            this.dragOrigin.delete(obj);
+            this.dragObject = null;
+          }
+
+          restartGame() {
+            if (this.dragObject) {
+              this.dragOrigin.delete(this.dragObject);
+              this.dragObject = null;
+            }
+            this.scene.restart();
+          }
+
+          drawBg() {
+            this.bgTop = this.add
+              .rectangle(
+                Layout.width / 2,
+                Layout.height / 4,
+                Layout.width,
+                Layout.height / 2,
+                Layout.colors.top,
+              )
+              .setOrigin(0.5)
+              .setDepth(5);
+
+            this.bgBottom = this.add
+              .rectangle(
+                Layout.width / 2,
+                Layout.height * 0.75,
+                Layout.width,
+                Layout.height / 2,
+                Layout.colors.bottom,
+              )
+              .setOrigin(0.5)
+              .setDepth(5);
+          }
+
+          buildUi() {
+            const W = Layout.width;
+            const H = Layout.height;
+
+            this.ui.hintBtn = this.add
+              .text(60, H - 288, `GET A HINT ${this.hintLeft}`, {
+                fontSize: "18px",
+                color: "#a8e6ff",
+              })
+              .setResolution(FONT_DPR)
+              .setInteractive({ useHandCursor: true })
+              .setDepth(600)
+              .on("pointerdown", () => this.doHint());
+
+            const undoY = H - 288;
+            const undoW = 150;
+            const undoH = 46;
+            const undoR = 10;
+            const undoStroke = 0xffd166;
+
+            const restartGap = 26;
+            const restartY = undoY - (undoH + restartGap);
+
+            this.ui.restartGfx = this.add.graphics();
+            this.ui.restartGfx.fillStyle(Layout.colors.bottom, 1);
+            this.ui.restartGfx.fillRoundedRect(
+              W / 2 - undoW / 2,
+              restartY - undoH / 2,
+              undoW,
+              undoH,
+              undoR,
+            );
+            this.ui.restartGfx.lineStyle(2, undoStroke, 0.55);
+            this.ui.restartGfx.strokeRoundedRect(
+              W / 2 - undoW / 2,
+              restartY - undoH / 2,
+              undoW,
+              undoH,
+              undoR,
+            );
+            this.ui.restartGfx.setDepth(600);
+
+            this.ui.restartHit = this.add
+              .rectangle(W / 2, restartY, undoW, undoH, 0x000000, 0)
+              .setInteractive({ useHandCursor: true })
+              .setDepth(600)
+              .on("pointerdown", () => this.restartGame());
+
+            this.ui.restartText = this.add
+              .text(W / 2, restartY, "RESTART", {
+                fontSize: "18px",
+                color: "#ffd166",
+              })
+              .setResolution(FONT_DPR)
+              .setOrigin(0.5)
+              .setDepth(601);
+
+            this.ui.undoGfx = this.add.graphics();
+            this.ui.undoGfx.fillStyle(Layout.colors.bottom, 1);
+            this.ui.undoGfx.fillRoundedRect(
+              W / 2 - undoW / 2,
+              undoY - undoH / 2,
+              undoW,
+              undoH,
+              undoR,
+            );
+            this.ui.undoGfx.lineStyle(2, undoStroke, 0.55);
+            this.ui.undoGfx.strokeRoundedRect(
+              W / 2 - undoW / 2,
+              undoY - undoH / 2,
+              undoW,
+              undoH,
+              undoR,
+            );
+            this.ui.undoGfx.setDepth(600);
+
+            this.ui.undoHit = this.add
+              .rectangle(W / 2, undoY, undoW, undoH, 0x000000, 0)
+              .setInteractive({ useHandCursor: true })
+              .setDepth(600)
+              .on("pointerdown", () => this.doUndo());
+
+            this.ui.undoText = this.add
+              .text(W / 2, undoY, "UNDO", {
+                fontSize: "18px",
+                color: "#ffd166",
+              })
+              .setResolution(FONT_DPR)
+              .setOrigin(0.5)
+              .setDepth(601);
+
+            this.ui.shuffleBtn = this.add
+              .text(W - 60, H - 288, `SHUFFLE CARDS ${this.shuffleLeft}`, {
+                fontSize: "18px",
+                color: "#ffdda8",
+              })
+              .setResolution(FONT_DPR)
+              .setOrigin(1, 0)
+              .setInteractive({ useHandCursor: true })
+              .setDepth(600)
+              .on("pointerdown", () => this.doShuffle());
+          }
+
+          updateUi() {
+            this.ui.hintBtn.setText(`GET A HINT ${this.hintLeft}`);
+            this.ui.shuffleBtn.setText(`SHUFFLE CARDS ${this.shuffleLeft}`);
+          }
+
+          buildFoundations() {
+            const W = Layout.width;
+            const H = Layout.height;
+            const y = H - 98;
+
+            const cols = 8;
+            const leftPad = 92;
+            const rightPad = 92;
+            const usable = W - leftPad - rightPad;
+            const step = usable / (cols - 1);
+
+            const shift = 14;
+
+            const leftX = [0, 1, 2, 3].map((i) => leftPad + step * i - shift);
+            const rightX = [0, 1, 2, 3].map(
+              (i) => leftPad + step * (4 + i) + shift,
+            );
+
+            const frame = this.add.graphics();
+            frame.lineStyle(2, 0xffffff, 0.45);
+
+            const padX = 22;
+            const padY = 16;
+
+            const lx1 = Math.min(...leftX);
+            const lx2 = Math.max(...leftX);
+            const lcx = (lx1 + lx2) / 2;
+            const lw = lx2 - lx1 + Layout.pile.w + padX * 2;
+            const lh = Layout.pile.h + padY * 2;
+
+            const rx1 = Math.min(...rightX);
+            const rx2 = Math.max(...rightX);
+            const rcx = (rx1 + rx2) / 2;
+            const rw = rx2 - rx1 + Layout.pile.w + padX * 2;
+            const rh = Layout.pile.h + padY * 2;
+
+            frame.strokeRoundedRect(lcx - lw / 2, y - lh / 2, lw, lh, 14);
+            frame.strokeRoundedRect(rcx - rw / 2, y - rh / 2, rw, rh, 14);
+            frame.setDepth(85);
+
+            for (let i = 0; i < 4; i++) {
+              const p = new FoundationPile(
+                this,
+                leftX[i],
+                y,
+                SUITS[i],
+                "asc",
+                1,
+              );
+              this.piles.push(p);
+              p.place(new PlayingCard(this, p.x, p.y, 1, SUITS[i]));
+            }
+
+            for (let i = 0; i < 4; i++) {
+              const p = new FoundationPile(
+                this,
+                rightX[i],
+                y,
+                SUITS[i],
+                "desc",
+                13,
+              );
+              this.piles.push(p);
+              p.place(new PlayingCard(this, p.x, p.y, 13, SUITS[i]));
+            }
+          }
+
+          buildDeck() {
+            this.deck.length = 0;
+
+            for (let d = 0; d < DECKS; d++) {
+              for (const suit of SUITS) {
+                for (const rank of RANKS) this.deck.push({ rank, suit });
+              }
+            }
+
+            Phaser.Utils.Array.Shuffle(this.deck);
+
+            for (const suit of SUITS) {
+              let removedA = false;
+              let removedK = false;
+
+              this.deck = this.deck.filter((c) => {
+                if (c.suit === suit && c.rank === 1 && !removedA) {
+                  removedA = true;
+                  return false;
+                }
+                if (c.suit === suit && c.rank === 13 && !removedK) {
+                  removedK = true;
+                  return false;
+                }
+                return true;
+              });
+            }
+          }
+
+          buildTableau() {
+            const W = Layout.width;
+            const H = Layout.height;
+
+            const piles = 16;
+
+            const overlap = 0.16;
+            const xStep = Math.round(Layout.card.w * (1 - overlap));
+            const totalW = xStep * (piles - 1);
+
+            const cx = W / 2;
+            const cy = H / 2 - 22;
+
+            const rx = totalW / 2;
+            const ry = 265;
+            const curveRx = rx + 80;
+
+            const startX = cx - totalW / 2;
+
+            this.slots = [];
+
+            for (let i = 0; i < piles; i++) {
+              const x = Math.round(startX + xStep * i);
+              const u = (x - cx) / curveRx;
+              const y = Math.round(cy - ry * Math.sqrt(Math.max(0, 1 - u * u)));
+
+              const slot = new TableauSlot(this, x, y, 0);
+              slot.baseDepth = 300 + i * 10;
+              this.slots.push(slot);
+            }
+
+            let idx = 0;
+            for (const slot of this.slots) {
+              for (let k = 0; k < 6; k++) {
+                const c = this.deck[idx++];
+                slot.push(
+                  new PlayingCard(this, slot.x, slot.y, c.rank, c.suit),
+                );
+              }
+            }
+
+            this._bounds = this.measureBounds();
+          }
+
+          onResize(size) {
+            const w = size.width;
+            const h = size.height;
+
+            const b = this._bounds || this.measureBounds();
+            const zoom = Math.min(w / b.w, h / b.h);
+
+            this.cameras.main.setZoom(zoom);
+            this.cameras.main.centerOn(b.cx, b.cy);
+
+            const viewW = w / zoom;
+            const viewH = h / zoom;
+
+            if (this.bgTop && this.bgBottom) {
+              const cam = this.cameras.main;
+              const cx = cam.midPoint.x;
+              const cy = cam.midPoint.y;
+
+              this.bgTop.setSize(viewW, viewH / 2);
+              this.bgTop.setPosition(cx, cy - viewH / 4);
+
+              this.bgBottom.setSize(viewW, viewH / 2);
+              this.bgBottom.setPosition(cx, cy + viewH / 4);
+            }
+          }
+
+          measureBounds() {
+            const pad = 24;
+
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+
+            const include = (x, y, w, h) => {
+              const hw = w / 2;
+              const hh = h / 2;
+              minX = Math.min(minX, x - hw);
+              maxX = Math.max(maxX, x + hw);
+              minY = Math.min(minY, y - hh);
+              maxY = Math.max(maxY, y + hh);
+            };
+
+            if (this.slots && this.slots.length) {
+              for (const s of this.slots)
+                include(s.x, s.y, Layout.card.w, Layout.card.h);
+            }
+
+            minX = Math.min(minX, 0);
+            maxX = Math.max(maxX, Layout.width);
+            minY = Math.min(minY, 0);
+            maxY = Math.max(maxY, Layout.height);
+
+            return {
+              w: maxX - minX + pad * 2,
+              h: maxY - minY + pad * 2,
+              cx: (minX + maxX) / 2,
+              cy: (minY + maxY) / 2,
+            };
+          }
+
+          handleDrop(obj) {
+            const card = obj.cardRef;
+            if (!card) return;
+
+            const pile = this.piles.find((p) => this.hit(obj, p.zone));
+            if (pile && pile.canAccept(card)) {
+              const prev = this.dragOrigin.get(obj);
+              this.undoStack.push({
+                type: "toPile",
+                card,
+                prevSlot: card.currentSlot,
+                prevPile: card.foundationPile,
+                prevPos: prev,
+              });
+              pile.place(card);
+              this.checkWin();
+              return;
+            }
+
+            const hits = this.slots.filter((s) => this.hit(obj, s.zone));
+            if (hits.length) {
+              const accept = hits.filter(
+                (s) => s !== card.currentSlot && s.canAccept(card),
+              );
+
+              const nearest = (arr) => {
+                let best = null;
+                let bestD = Infinity;
+                for (const s of arr) {
+                  const dx = s.x - obj.x;
+                  const dy = s.y - obj.y;
+                  const d = dx * dx + dy * dy;
+                  if (d < bestD) {
+                    bestD = d;
+                    best = s;
+                  }
+                }
+                return best;
+              };
+
+              if (accept.length) {
+                const target = nearest(accept);
+                const prev = this.dragOrigin.get(obj);
+
+                this.undoStack.push({
+                  type: "toSlot",
+                  card,
+                  prevSlot: card.currentSlot,
+                  prevPile: card.foundationPile,
+                  prevPos: prev,
+                });
+
+                if (card.foundationPile) card.foundationPile.removeTop(card);
+                if (card.currentSlot) card.currentSlot.removeTop(card);
+
+                target.push(card);
+                return;
+              }
+
+              if (hits.some((s) => s === card.currentSlot)) {
+                this.snapBack(obj);
+                return;
+              }
+            }
+
+            this.snapBack(obj);
+          }
+
+          snapBack(obj) {
+            const d = this.dragOrigin.get(obj);
+            if (!d) return;
+
+            if (typeof d.depth === "number") obj.setDepth(d.depth);
+
+            this.tweens.add({
+              targets: obj,
+              x: d.x,
+              y: d.y,
+              angle: d.angle,
+              duration: 90,
+              ease: "Sine.easeOut",
+            });
+          }
+
+          hit(cardSprite, zoneRect) {
+            const cw = Layout.card.w;
+            const ch = Layout.card.h;
+
+            const a = new Phaser.Geom.Rectangle(
+              cardSprite.x - cw / 2,
+              cardSprite.y - ch / 2,
+              cw,
+              ch,
+            );
+
+            const zw = zoneRect.width;
+            const zh = zoneRect.height;
+            const b = new Phaser.Geom.Rectangle(
+              zoneRect.x - zw / 2,
+              zoneRect.y - zh / 2,
+              zw,
+              zh,
+            );
+
+            return Phaser.Geom.Intersects.RectangleToRectangle(a, b);
+          }
+
+          doUndo() {
+            const last = this.undoStack.pop();
+            if (!last) return;
+
+            const { card, prevSlot, prevPile, prevPos } = last;
+
+            if (card.foundationPile) {
+              card.foundationPile.removeTop(card);
+              card.foundationPile = null;
+            } else if (card.currentSlot) {
+              card.currentSlot.removeTop(card);
+              card.currentSlot = null;
+            }
+
+            if (last.type === "toPile") {
+              if (prevSlot) prevSlot.push(card);
+              else if (prevPile) prevPile.place(card);
+              else if (prevPos) {
+                card.setPosition(prevPos.x, prevPos.y);
+                card.setAngle(prevPos.angle);
+                card.setInteractive(true);
+              }
+              return;
+            }
+
+            if (last.type === "toSlot") {
+              if (prevPile) prevPile.place(card);
+              else if (prevSlot) prevSlot.push(card);
+              else if (prevPos) {
+                card.setPosition(prevPos.x, prevPos.y);
+                card.setAngle(prevPos.angle);
+                card.setInteractive(true);
+              }
+            }
+          }
+
+          doShuffle() {
+            if (this.shuffleLeft <= 0) return;
+
+            let changed = false;
+
+            for (const slot of this.slots) {
+              if (slot.stack.length > 1) {
+                const bottom = slot.stack.shift();
+                slot.stack.push(bottom);
+
+                for (const c of slot.stack) {
+                  c.setPosition(slot.x, slot.y);
+                  c.setAngle(slot.angle);
+                }
+
+                slot.refresh();
+                changed = true;
+              } else if (slot.stack.length === 1) {
+                slot.refresh();
+              }
+            }
+
+            if (!changed) {
+              this.toast("Нет возможной тасовки", "#ff8080");
+              return;
+            }
+
+            this.shuffleLeft--;
+            this.updateUi();
+          }
+
+          doHint() {
+            if (this.hintLeft <= 0) return;
+
+            for (const s of this.slots) {
+              const c = s.topCard();
+              if (!c) continue;
+              const p = this.piles.find((x) => x.canAccept(c));
+              if (p) {
+                this.hintLeft--;
+                this.updateUi();
+                this.flashPile(p.zone);
+                this.flash(c.sprite);
+                return;
+              }
+            }
+
+            for (const s of this.slots) {
+              const c = s.topCard();
+              if (!c) continue;
+              const t = this.slots.find((x) => x !== s && x.canAccept(c));
+              if (t) {
+                this.hintLeft--;
+                this.updateUi();
+                this.flash(c.sprite);
+                return;
+              }
+            }
+
+            this.toast("Нет доступных ходов", "#ff8080");
+          }
+
+          checkWin() {
+            if (this._winShown) return;
+
+            const empty = this.slots.every((s) => s.stack.length === 0);
+            const complete = this.piles.every((p) => p.stack.length === 13);
+
+            if (empty && complete) {
+              this._winShown = true;
+              this.add
+                .text(Layout.width / 2, Layout.height / 2 - 57, "Победа!", {
+                  fontSize: "40px",
+                  color: "#a7f3d0",
+                })
+                .setResolution(FONT_DPR)
+                .setOrigin(0.5)
+                .setDepth(700);
+            }
+          }
+
+          flashPile(zone) {
+            const g = this.add.graphics();
+            g.lineStyle(3, Layout.colors.ok, 0.9);
+            g.strokeRoundedRect(
+              zone.x - Layout.pile.w / 2,
+              zone.y - Layout.pile.h / 2,
+              Layout.pile.w,
+              Layout.pile.h,
+              10,
+            );
+            g.setDepth(95);
+            this.tweens.add({
+              targets: g,
+              alpha: 0,
+              duration: 450,
+              onComplete: () => g.destroy(),
+            });
+          }
+
+          flash(obj) {
+            this.tweens.add({
+              targets: obj,
+              alpha: 0.35,
+              duration: 200,
+              yoyo: true,
+              repeat: 2,
+              onComplete: () => {
+                if (obj && obj.active !== false) obj.alpha = 1;
+              },
+            });
+          }
+
+          toast(text, color) {
+            const t = this.add
+              .text(Layout.width / 2, Layout.height - 300, text, {
+                fontSize: "20px",
+                color,
+              })
+              .setResolution(FONT_DPR)
+              .setOrigin(0.5)
+              .setDepth(650);
+
+            this.tweens.add({
+              targets: t,
+              alpha: 0,
+              duration: 1000,
+              onComplete: () => t.destroy(),
+            });
+          }
+        }
+
+        new Phaser.Game({
+          type: Phaser.AUTO,
+          parent: "game",
+          width: Layout.width,
+          height: Layout.height,
+          resolution: window.devicePixelRatio || 1,
+          backgroundColor: "#0b1220",
+          scene: GameScene,
+          render: {
+            antialias: true,
+            roundPixels: true,
+            powerPreference: "high-performance",
+          },
+          scale: {
+            mode: Phaser.Scale.RESIZE,
+            parent: "game",
+          },
+        });
+      })();
+    </script>
+  </body>
+</html>
